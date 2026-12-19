@@ -61,12 +61,7 @@ STATIC_RE = re.compile(
 
 
 def parse_dump(text: str):
-    """Return (methods, fields, statics).
-
-    methods: {"Namespace.Class.method": "0xRVA", ...}
-    fields:  {"Namespace.Class.field": "0xOFFSET", ...}
-    statics: {"Namespace.Class.name": "TypeName", ...}
-    """
+    """Return (methods, fields, statics)."""
     lines = text.splitlines()
     ns = ""
     cls = ""
@@ -96,7 +91,6 @@ def parse_dump(text: str):
             pending_rva = mr.group(1)
             continue
 
-        # Field (instance or static, with offset comment)
         mf = FIELD_RE.match(s)
         if mf and cls:
             fname, foff = mf.group(1), mf.group(2)
@@ -104,7 +98,6 @@ def parse_dump(text: str):
             fields[fkey] = foff
             continue
 
-        # Public static field (no offset needed)
         ms = STATIC_RE.match(s)
         if ms and cls:
             stype, sname = ms.group(1), ms.group(2)
@@ -112,7 +105,6 @@ def parse_dump(text: str):
             statics[skey] = stype
             continue
 
-        # Method signature consumes pending_rva
         if pending_rva and "(" in s and ")" in s and not s.startswith("//"):
             mm = SIG_RE.search(s)
             if mm and cls:
@@ -147,7 +139,7 @@ def extract(text: str):
                 ambiguous[f"{cls}.{m}"] = hits
                 flat[f"{cls}.{m}"] = hits[0]["rva"]
 
-    # --- Name-bound methods (Player family) ---
+    # --- Name-bound methods ---
     for name in WANTED_BY_NAME:
         hits = []
         for k, v in methods.items():
