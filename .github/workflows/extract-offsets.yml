@@ -1,0 +1,189 @@
+name: Extract IL2CPP Offsets
+
+on:
+  workflow_dispatch:
+    inputs:
+      unity_url:
+        description: 'URL to UnityFramework'
+        required: true
+        default: 'https://github.com/ilyasson05-design/Offset-Ff0/releases/download/ffmax-v1.104.4/UnityFramework'
+      metadata_url:
+        description: 'URL to global-metadata.dat'
+        required: true
+        default: 'https://github.com/ilyasson05-design/Offset-Ff0/releases/download/ffmax-v1.104.4/global-metadata.dat.2'
+      unity_sha256:
+        description: 'Expected sha256 of UnityFramework (empty to skip)'
+        required: false
+        default: 'bce267324a49ce1ff147f712052a7f0c5803de51504af97ce1ceed48234003b5'
+      metadata_sha256:
+        description: 'Expected sha256 of global-metadata.dat (empty to skip)'
+        required: false
+        default: 'a562fc46c1986b049983fd1fdb582fd2fccce5d6be731f654863cb51cc56265b'
+      version_tag:
+        description: 'Label e.g. ffmax-v1.104.4'
+        required: false
+        default: 'ffmax-v1.104.4'
+      commit_back:
+        description: 'Commit Resources/sdk_offsets.json to main'
+        required: false
+        type: boolean
+        default: true
+      include_dump:
+        description: 'Also upload dump.cs (large artifact)'
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: extract-offsets-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq curl unzip python3 file
+          echo "python: $(python3 --version)"
+
+      - name: Setup .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Download seeds
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p seeds
+          echo "[*] UnityFramework"
+          curl -L --fail --retry 3 --retry-delay 5 \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/octet-stream" \
+            -o seeds/UnityFramework "${{ inputs.unity_url }}"
+          echo "[*] global-metadata.dat"
+          curl -L --fail --retry 3 --retry-delay 5 \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/octet-stream" \
+            -o seeds/global-metadata.dat "${{ inputs.metadata_url }}"
+          ls -lh seeds/
+          file seeds/UnityFramework seeds/global-metadata.dat
+
+      - name: Verify sha256
+        run: |
+          set -euo pipefail
+          if [ -n "${{ inputs.unity_sha256 }}" ]; then
+            echo "${{ inputs.unity_sha256 }}  seeds/UnityFramework" | sha256sum -c -
+          fi
+          if [ -n "${{ inputs.metadata_sha256 }}" ]; then
+            echo "${{ inputs.metadata_sha256 }}  seeds/global-metadata.dat" | sha256sum -c -
+          fi
+
+      - name: Mach-O sanity check
+        run: |
+          set -euo pipefail
+          MAGIC=$(head -c4 seeds/UnityFramework | od -An -tx1 | tr -d ' \n')
+          echo "Mach-O magic: $MAGIC"
+          case "$MAGIC" in
+            cffaedfe|feedfacf|cefaedfe|feedface) echo "[+] Mach-O 64 OK";;
+            *) echo "::error::UnityFramework is not Mach-O"; exit 1;;
+          esac
+          MSIZE=$(stat -c%s seeds/global-metadata.dat)
+          echo "metadata size: $MSIZE bytes"
+          [ "$MSIZE" -gt 1000000 ] || { echo "::error::metadata too small"; exit 1; }
+
+      - name: Build Il2CppDumper
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/Il2CppDumper
+          git clone --depth 1 https://github.com/Perfare/Il2CppDumper.git /tmp/Il2CppDumper
+          cd /tmp/Il2CppDumper/Il2CppDumper
+          dotnet publish -c Release -o /tmp/dumper --nologo -v quiet
+          ls -la /tmp/dumper/Il2CppDumper.dll
+
+      - name: Run Il2CppDumper
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cd /tmp/dumper
+          dotnet Il2CppDumper.dll \
+            "$GITHUB_WORKSPACE/seeds/UnityFramework" \
+            "$GITHUB_WORKSPACE/seeds/global-metadata.dat" \
+            "$GITHUB_WORKSPACE/out/" 2>&1 | tee "$GITHUB_WORKSPACE/dumper.log" || true
+          echo "=== out/ ==="
+          ls -lh "$GITHUB_WORKSPACE/out/"
+          test -f "$GITHUB_WORKSPACE/out/dump.cs" || {
+            echo "::error::dump.cs not produced"; tail -80 "$GITHUB_WORKSPACE/dumper.log"; exit 1; }
+
+      - name: Extract offsets
+        run: |
+          set -euo pipefail
+          SCRIPT_ARG=""
+          if [ -f out/script.json ]; then SCRIPT_ARG="out/script.json"; fi
+          python3 .github/scripts/extract_offsets.py \
+            out/dump.cs \
+            $SCRIPT_ARG \
+            sdk_offsets.json \
+            2>&1 | tee extract.log
+          echo "=== sdk_offsets.json ==="
+          cat sdk_offsets.json
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdk_offsets-${{ inputs.version_tag }}
+          path: |
+            sdk_offsets.json
+            extract.log
+            dumper.log
+            out/script.json
+          retention-days: 30
+
+      - name: Upload dump.cs (optional)
+        if: ${{ inputs.include_dump }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: dump-${{ inputs.version_tag }}
+          path: out/dump.cs
+          retention-days: 7
+
+      - name: Commit Resources/sdk_offsets.json
+        if: ${{ inputs.commit_back }}
+        run: |
+          set -euo pipefail
+          mkdir -p Resources
+          cp sdk_offsets.json Resources/sdk_offsets.json
+          git config user.email "actions@users.noreply.github.com"
+          git config user.name "GitHub Actions"
+          git add Resources/sdk_offsets.json
+          if git diff --cached --quiet; then
+            echo "[*] No changes to commit"
+          else
+            git commit -m "chore(offsets): update from ${{ inputs.version_tag }}"
+            git push
+          fi
+
+      - name: Summary
+        run: |
+          {
+            echo "## Extraction Result"
+            echo ""
+            echo "- Tag: ${{ inputs.version_tag }}"
+            echo "- UnityFramework: $(ls -lh seeds/UnityFramework | awk '{print $5}')"
+            echo "- metadata: $(ls -lh seeds/global-metadata.dat | awk '{print $5}')"
+            echo ""
+            echo '```json'
+            cat sdk_offsets.json
+            echo '```'
+          } >> $GITHUB_STEP_SUMMARY
