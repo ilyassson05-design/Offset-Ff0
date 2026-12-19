@@ -1,14 +1,14 @@
-name: Extract IL2CPP Offsets
+name: Extract IL2CPP Offsets (v31)
 
 on:
   workflow_dispatch:
     inputs:
       unity_url:
-        description: 'URL to UnityFramework (only tag used; asset fetched via gh)'
+        description: 'URL to UnityFramework (only tag is parsed from it)'
         required: true
         default: 'https://github.com/ilyasson05-design/Offset-Ff0/releases/download/ffmax-v1.104.4/UnityFramework'
       metadata_url:
-        description: 'URL to global-metadata.dat (only tag used; asset fetched via gh)'
+        description: 'URL to global-metadata.dat (only tag is parsed from it)'
         required: true
         default: 'https://github.com/ilyasson05-design/Offset-Ff0/releases/download/ffmax-v1.104.4/global-metadata.dat.2'
       unity_sha256:
@@ -33,6 +33,10 @@ on:
         required: false
         type: boolean
         default: false
+      dumper_repo:
+        description: 'Il2CppDumper fork to use'
+        required: false
+        default: 'https://github.com/knah/Il2CppDumper.git'
 
 concurrency:
   group: extract-offsets-${{ github.ref }}
@@ -56,7 +60,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq curl unzip python3 file
           echo "python: $(python3 --version)"
-          echo "gh: $(gh --version | head -1)"
+          echo "gh:     $(gh --version | head -1)"
 
       - name: Setup .NET 8
         uses: actions/setup-dotnet@v4
@@ -110,11 +114,11 @@ jobs:
           echo "metadata size: $MSIZE bytes"
           [ "$MSIZE" -gt 1000000 ] || { echo "::error::metadata too small"; exit 1; }
 
-      - name: Build Il2CppDumper
+      - name: Build Il2CppDumper (fork)
         run: |
           set -euo pipefail
           rm -rf /tmp/Il2CppDumper /tmp/dumper
-          git clone --depth 1 https://github.com/Perfare/Il2CppDumper.git /tmp/Il2CppDumper
+          git clone --depth 1 "${{ inputs.dumper_repo }}" /tmp/Il2CppDumper
           cd /tmp/Il2CppDumper/Il2CppDumper
           dotnet publish -c Release -f net8.0 -o /tmp/dumper --nologo -v quiet
           ls -la /tmp/dumper/Il2CppDumper.dll
@@ -124,14 +128,22 @@ jobs:
           set -euo pipefail
           mkdir -p out
           cd /tmp/dumper
-          dotnet Il2CppDumper.dll \
+          echo "" | dotnet Il2CppDumper.dll \
             "$GITHUB_WORKSPACE/seeds/UnityFramework" \
             "$GITHUB_WORKSPACE/seeds/global-metadata.dat" \
             "$GITHUB_WORKSPACE/out/" 2>&1 | tee "$GITHUB_WORKSPACE/dumper.log" || true
+
           echo "=== out/ ==="
           ls -lh "$GITHUB_WORKSPACE/out/"
+          echo "=== tail dumper.log ==="
+          tail -80 "$GITHUB_WORKSPACE/dumper.log"
+
           test -f "$GITHUB_WORKSPACE/out/dump.cs" || {
-            echo "::error::dump.cs not produced"; tail -80 "$GITHUB_WORKSPACE/dumper.log"; exit 1; }
+            echo "::error::dump.cs not produced"; exit 1; }
+          SIZE=$(stat -c%s "$GITHUB_WORKSPACE/out/dump.cs")
+          echo "dump.cs size: $SIZE bytes"
+          [ "$SIZE" -gt 1000000 ] || {
+            echo "::error::dump.cs too small ($SIZE) — v31 dumping failed"; exit 1; }
 
       - name: Extract offsets
         run: |
@@ -187,6 +199,7 @@ jobs:
             echo "## Extraction Result"
             echo ""
             echo "- Tag: ${{ inputs.version_tag }}"
+            echo "- Fork: ${{ inputs.dumper_repo }}"
             echo "- UnityFramework: $(ls -lh seeds/UnityFramework | awk '{print $5}')"
             echo "- metadata: $(ls -lh seeds/global-metadata.dat | awk '{print $5}')"
             echo ""
