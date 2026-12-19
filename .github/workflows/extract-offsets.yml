@@ -113,10 +113,10 @@ jobs:
       - name: Build Il2CppDumper
         run: |
           set -euo pipefail
-          rm -rf /tmp/Il2CppDumper
+          rm -rf /tmp/Il2CppDumper /tmp/dumper
           git clone --depth 1 https://github.com/Perfare/Il2CppDumper.git /tmp/Il2CppDumper
           cd /tmp/Il2CppDumper/Il2CppDumper
-          dotnet publish -c Release -o /tmp/dumper --nologo -v quiet
+          dotnet publish -c Release -f net8.0 -o /tmp/dumper --nologo -v quiet
           ls -la /tmp/dumper/Il2CppDumper.dll
 
       - name: Run Il2CppDumper
