@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       unity_url:
-        description: 'URL to UnityFramework (only tag is parsed from it)'
+        description: 'URL to UnityFramework (tag parsed from it)'
         required: true
         default: 'https://github.com/ilyasson05-design/Offset-Ff0/releases/download/ffmax-v1.104.4/UnityFramework'
       metadata_url:
-        description: 'URL to global-metadata.dat (only tag is parsed from it)'
+        description: 'URL to global-metadata.dat (tag parsed from it)'
         required: true
         default: 'https://github.com/ilyasson05-design/Offset-Ff0/releases/download/ffmax-v1.104.4/global-metadata.dat.2'
       unity_sha256:
@@ -34,9 +34,9 @@ on:
         type: boolean
         default: false
       dumper_repo:
-        description: 'Il2CppDumper fork to use'
+        description: 'Il2CppDumper fork URL (tried in order via multiple runs)'
         required: false
-        default: 'https://github.com/knah/Il2CppDumper.git'
+        default: 'https://github.com/4ch12dy/Il2CppDumper.git'
 
 concurrency:
   group: extract-offsets-${{ github.ref }}
@@ -62,10 +62,12 @@ jobs:
           echo "python: $(python3 --version)"
           echo "gh:     $(gh --version | head -1)"
 
-      - name: Setup .NET 8
+      - name: Setup .NET (8 + 6 for multi-target forks)
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '8.0.x'
+          dotnet-version: |
+            8.0.x
+            6.0.x
 
       - name: Download seeds
         env:
@@ -114,13 +116,30 @@ jobs:
           echo "metadata size: $MSIZE bytes"
           [ "$MSIZE" -gt 1000000 ] || { echo "::error::metadata too small"; exit 1; }
 
-      - name: Build Il2CppDumper (fork)
+      - name: Build Il2CppDumper (auto-TFM)
         run: |
           set -euo pipefail
           rm -rf /tmp/Il2CppDumper /tmp/dumper
           git clone --depth 1 "${{ inputs.dumper_repo }}" /tmp/Il2CppDumper
           cd /tmp/Il2CppDumper/Il2CppDumper
-          dotnet publish -c Release -f net8.0 -o /tmp/dumper --nologo -v quiet
+
+          echo "[*] csproj TargetFramework entries:"
+          grep -E 'TargetFramework' Il2CppDumper.csproj || true
+
+          BUILT=""
+          for TFM in net8.0 net7.0 net6.0 netcoreapp3.1; do
+            echo "[*] Trying $TFM ..."
+            if dotnet publish -c Release -f "$TFM" -o /tmp/dumper --nologo -v quiet 2>&1 | tee "/tmp/publish_$TFM.log"; then
+              echo "[+] Built with $TFM"
+              BUILT="$TFM"
+              break
+            else
+              echo "[!] $TFM failed (see /tmp/publish_$TFM.log)"
+              tail -20 "/tmp/publish_$TFM.log" || true
+            fi
+          done
+
+          [ -n "$BUILT" ] || { echo "::error::No compatible TFM found"; cat Il2CppDumper.csproj; exit 1; }
           ls -la /tmp/dumper/Il2CppDumper.dll
 
       - name: Run Il2CppDumper
@@ -136,14 +155,14 @@ jobs:
           echo "=== out/ ==="
           ls -lh "$GITHUB_WORKSPACE/out/"
           echo "=== tail dumper.log ==="
-          tail -80 "$GITHUB_WORKSPACE/dumper.log"
+          tail -100 "$GITHUB_WORKSPACE/dumper.log"
 
           test -f "$GITHUB_WORKSPACE/out/dump.cs" || {
             echo "::error::dump.cs not produced"; exit 1; }
           SIZE=$(stat -c%s "$GITHUB_WORKSPACE/out/dump.cs")
           echo "dump.cs size: $SIZE bytes"
           [ "$SIZE" -gt 1000000 ] || {
-            echo "::error::dump.cs too small ($SIZE) — v31 dumping failed"; exit 1; }
+            echo "::error::dump.cs too small ($SIZE) — v31 dumping likely failed"; exit 1; }
 
       - name: Extract offsets
         run: |
@@ -202,6 +221,7 @@ jobs:
             echo "- Fork: ${{ inputs.dumper_repo }}"
             echo "- UnityFramework: $(ls -lh seeds/UnityFramework | awk '{print $5}')"
             echo "- metadata: $(ls -lh seeds/global-metadata.dat | awk '{print $5}')"
+            echo "- dump.cs: $(ls -lh out/dump.cs | awk '{print $5}')"
             echo ""
             echo '```json'
             cat sdk_offsets.json
